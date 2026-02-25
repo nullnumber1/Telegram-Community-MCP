@@ -1,0 +1,37 @@
+[project]
+name = "tg-community-search"
+version = "1.0.0"
+description = "MCP server for hybrid search over Telegram community message history"
+requires-python = ">=3.11"
+dependencies = [
+    "telethon>=1.42.0,<2.0",
+    "mcp[cli]>=1.25,<2",
+    "sqlite-vec>=0.1.6,<0.2",
+    "sentence-transformers>=5.2,<6",
+    "numpy>=1.26",
+    "python-dotenv>=1.0",
+    "qrcode[pil]>=8.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+markers = [
+    "slow: marks tests as slow (requires model download)",
+]

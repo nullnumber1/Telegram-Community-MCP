@@ -1,0 +1,18 @@
+# Customize: replace YOUR_USER with your actual username
+[Unit]
+Description=Telegram Community Search MCP Server
+After=network.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/tg-community-search
+EnvironmentFile=/home/YOUR_USER/tg-community-search/config.env
+ExecStart=/home/YOUR_USER/.local/bin/uv run python server.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

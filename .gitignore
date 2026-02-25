@@ -1,0 +1,13 @@
+config.env
+.claude/
+REQUIREMENTS.md
+data/
+logs/
+.venv/
+__pycache__/
+*.session
+*.pyc
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
