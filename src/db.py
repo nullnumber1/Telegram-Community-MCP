@@ -79,6 +79,20 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
             )
         """)
 
+    # Binary-quantized mirror of vec_messages for fast coarse KNN (Hamming distance).
+    # ~32x smaller than fp32 → fits in page cache, kills the cold-scan latency.
+    # Exact ranking is recovered by reranking candidates against fp32 (see search_knn_binary).
+    existing_bin = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='vec_messages_bin'"
+    ).fetchone()
+    if not existing_bin:
+        conn.execute("""
+            CREATE VIRTUAL TABLE vec_messages_bin USING vec0(
+                message_id INTEGER PRIMARY KEY,
+                embedding  bit[384]
+            )
+        """)
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS sync_state (
             chat_id     INTEGER PRIMARY KEY,
@@ -151,23 +165,33 @@ def insert_messages_batch(conn: sqlite3.Connection, messages: list[dict]) -> Non
 
 
 def insert_vector(conn: sqlite3.Connection, message_id: int, embedding: np.ndarray) -> None:
-    """Insert a vector embedding for a message."""
+    """Insert a vector embedding for a message (fp32 + binary mirror)."""
     vec_data = serialize_float32(embedding.tolist())
     conn.execute(
         "INSERT OR REPLACE INTO vec_messages (message_id, embedding) VALUES (?, ?)",
+        (message_id, vec_data),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO vec_messages_bin (message_id, embedding) "
+        "VALUES (?, vec_quantize_binary(?))",
         (message_id, vec_data),
     )
     conn.commit()
 
 
 def insert_vectors_batch(conn: sqlite3.Connection, ids: list[int], embeddings: np.ndarray) -> None:
-    """Insert multiple vector embeddings in a single transaction."""
+    """Insert multiple vector embeddings in a single transaction (fp32 + binary mirror)."""
     rows = []
     for msg_id, emb in zip(ids, embeddings):
         vec_data = serialize_float32(emb.tolist())
         rows.append((msg_id, vec_data))
     conn.executemany(
         "INSERT OR REPLACE INTO vec_messages (message_id, embedding) VALUES (?, ?)",
+        rows,
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO vec_messages_bin (message_id, embedding) "
+        "VALUES (?, vec_quantize_binary(?))",
         rows,
     )
     conn.commit()
@@ -253,6 +277,88 @@ def search_knn(
     """
     rows = conn.execute(sql, [vec_data]).fetchall()
     return [(row[0], row[1]) for row in rows]
+
+
+def binary_index_ready(conn: sqlite3.Connection) -> bool:
+    """True if the binary (bit) index exists and holds at least one vector."""
+    try:
+        row = conn.execute("SELECT message_id FROM vec_messages_bin LIMIT 1").fetchone()
+        return row is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def _rerank_fp32(
+    conn: sqlite3.Connection,
+    query_embedding: np.ndarray,
+    candidate_ids: list[int],
+    k: int,
+) -> list[tuple[int, float]]:
+    """Re-score binary candidates with exact fp32 cosine; return top-k (id, cos_distance).
+
+    Embeddings are unit-normalized, so cosine similarity == dot product.
+
+    Note: fp32 vectors are fetched via per-id point lookups, NOT a single
+    ``IN (...)`` query — vec0 serves PK point lookups in ~µs but scans the whole
+    table for an IN-list (≈14x slower in practice).
+    """
+    rows = []
+    for mid in candidate_ids:
+        r = conn.execute(
+            "SELECT embedding FROM vec_messages WHERE message_id = ?", (mid,)
+        ).fetchone()
+        if r is not None:
+            rows.append((mid, r[0]))
+    if not rows:
+        return []
+    ids = [r[0] for r in rows]
+    mat = np.frombuffer(b"".join(r[1] for r in rows), dtype=np.float32).reshape(len(rows), -1)
+    q = np.asarray(query_embedding, dtype=np.float32)
+    sims = mat @ q
+    order = np.argsort(-sims)[:k]
+    return [(ids[i], float(1.0 - sims[i])) for i in order]
+
+
+def search_knn_binary(
+    conn: sqlite3.Connection,
+    embedding: np.ndarray,
+    k: int = 30,
+    rerank_k: int = 256,
+) -> list[tuple[int, float]]:
+    """Two-phase KNN: coarse Hamming over binary vectors, then exact fp32 rerank.
+
+    Phase 1 scans the ~32x-smaller bit index (cache-resident) for ``rerank_k``
+    candidates; phase 2 rescores them with fp32 cosine and keeps the top ``k``.
+    Returns list of (message_id, cosine_distance), best first.
+    """
+    vec_data = serialize_float32(embedding.tolist())
+    # k must be a literal integer (sqlite-vec constraint)
+    sql = f"""
+        SELECT message_id
+        FROM vec_messages_bin
+        WHERE embedding MATCH vec_quantize_binary(?)
+          AND k = {int(rerank_k)}
+        ORDER BY distance
+    """
+    candidates = [row[0] for row in conn.execute(sql, [vec_data]).fetchall()]
+    if not candidates:
+        return []
+    return _rerank_fp32(conn, embedding, candidates, k)
+
+
+def build_binary_index(conn: sqlite3.Connection) -> int:
+    """(Re)build the binary index from existing fp32 vectors — no re-embedding.
+
+    Pure local transform of vectors already on disk (sign of each dimension).
+    Returns the number of binary vectors written.
+    """
+    conn.execute("DELETE FROM vec_messages_bin")
+    conn.execute(
+        "INSERT INTO vec_messages_bin(message_id, embedding) "
+        "SELECT message_id, vec_quantize_binary(embedding) FROM vec_messages"
+    )
+    conn.commit()
+    return conn.execute("SELECT COUNT(*) FROM vec_messages_bin").fetchone()[0]
 
 
 def get_message(conn: sqlite3.Connection, message_id: int) -> dict | None:

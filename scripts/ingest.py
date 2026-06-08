@@ -13,6 +13,7 @@ sys.path.insert(0, PROJECT_ROOT)
 from dotenv import load_dotenv
 
 from src.db import (
+    build_binary_index,
     get_checkpoint,
     init_db,
     insert_message,
@@ -38,8 +39,9 @@ def reindex(conn, embedder: Embedder):
     """Reindex: regenerate embeddings from existing DB messages without re-fetching."""
     print("Reindexing: regenerating embeddings from existing messages...")
 
-    # Clear vectors
+    # Clear vectors (both fp32 and binary mirror)
     conn.execute("DELETE FROM vec_messages")
+    conn.execute("DELETE FROM vec_messages_bin")
     conn.commit()
 
     # Rebuild FTS
@@ -141,12 +143,27 @@ def main():
         action="store_true",
         help="Rebuild vectors and FTS from existing DB (no Telegram re-fetch)",
     )
+    parser.add_argument(
+        "--build-binary",
+        action="store_true",
+        help="Build the binary (bit) index from existing fp32 vectors "
+        "— no re-embedding, no Telegram fetch",
+    )
     args = parser.parse_args()
 
     db_path = os.environ.get("DB_PATH", "data/db.sqlite")
     conn = init_db(db_path)
-    embedder = Embedder()
 
+    if args.build_binary:
+        import time
+
+        print("Building binary index from existing fp32 vectors (no re-embedding)...")
+        t0 = time.time()
+        n = build_binary_index(conn)
+        print(f"Done: {n:,} binary vectors built in {time.time() - t0:.1f}s")
+        return
+
+    embedder = Embedder()
     if args.reindex:
         reindex(conn, embedder)
     else:

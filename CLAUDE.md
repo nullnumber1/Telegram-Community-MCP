@@ -21,6 +21,7 @@ uv run mcp dev server.py
 - All paths in claude_desktop_config.json must be absolute.
 - DB always in WAL mode: `PRAGMA journal_mode=WAL`.
 - Message ID: composite `chat_id * 10_000_000_000 + message_id` to avoid cross-chat collisions.
+- Semantic search is two-phase: coarse Hamming KNN over `vec_messages_bin` (binary `bit[384]`, ~32x smaller, kills cold-scan latency) then exact fp32 rerank over `vec_messages`. Both tables are dual-written on insert. Rerank MUST fetch fp32 via per-id point lookups (`message_id = ?`), NOT `IN (...)` — vec0 full-scans an IN-list (~14x slower). Build the bit index from existing fp32 without re-embedding: `python scripts/ingest.py --build-binary`.
 
 ## Project structure
 

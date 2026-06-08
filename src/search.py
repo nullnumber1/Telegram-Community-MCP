@@ -5,7 +5,13 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
-from src.db import get_messages_by_ids, search_fts, search_knn
+from src.db import (
+    binary_index_ready,
+    get_messages_by_ids,
+    search_fts,
+    search_knn,
+    search_knn_binary,
+)
 from src.embedder import Embedder
 
 
@@ -140,7 +146,12 @@ def hybrid_search(
         # Fetch more results when filtering to compensate for post-hoc filtering
         k = 60 if (chat_id is not None or ts_from is not None or ts_to is not None) else 30
         query_embedding = embedder.embed([query])[0]
-        knn_results = search_knn(conn, query_embedding, k=k)
+        if binary_index_ready(conn):
+            # Fast path: binary coarse KNN + fp32 rerank (oversample for recall)
+            knn_results = search_knn_binary(conn, query_embedding, k=k, rerank_k=max(256, k * 4))
+        else:
+            # Fallback for DBs not yet reindexed: fp32 brute-force
+            knn_results = search_knn(conn, query_embedding, k=k)
         # Post-hoc filtering for KNN
         knn_results = _filter_by_criteria(knn_results, conn, chat_id, ts_from, ts_to)
 

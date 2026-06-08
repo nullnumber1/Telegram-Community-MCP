@@ -36,7 +36,7 @@ Tested on a mini PC (Intel N100, 16 GB RAM):
 | 500K | ~1 GB | < 50 ms | ~1 sec | ~1.2 GB |
 | 1M | ~2 GB | < 50 ms | 2–5 sec | ~2 GB |
 
-Bottleneck is semantic search — sqlite-vec does brute-force KNN. FTS5 scales to millions without issues. If semantic search gets slow at 1M+, consider migrating vectors to pgvector or Qdrant (HNSW index).
+Semantic search uses a two-phase scheme: a coarse binary (Hamming) KNN over a `bit[384]` index ~32x smaller than the fp32 vectors, then an exact fp32 rerank of the top candidates. The small binary index stays cache-resident, which keeps the cold first-query latency low (e.g. on 1.5M vectors: cold semantic ~2 s vs ~12 s for a full fp32 scan; warm hybrid ~0.9 s). FTS5 scales to millions without issues. The binary index is built from existing vectors — no re-embedding — via `python scripts/ingest.py --build-binary`.
 
 Initial ingestion of 120K messages takes ~90 minutes on CPU (embedding generation). Incremental syncs are near-instant.
 
